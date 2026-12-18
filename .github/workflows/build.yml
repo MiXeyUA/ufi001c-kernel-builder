@@ -1,0 +1,97 @@
+
+name: Build UFI001C Linux 6.12
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/build.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+
+    steps:
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential flex git libelf-dev libssl-dev python3 gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+
+      - name: Download Linux stable 6.12.y
+        run: |
+          git clone --depth 1 --branch linux-6.12.y https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git linux
+          cd linux
+          git rev-parse HEAD > ../kernel-commit.txt
+
+      - name: Configure kernel
+        working-directory: linux
+        run: |
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+
+          scripts/config --enable ARCH_QCOM
+          scripts/config --enable OF
+          scripts/config --enable BLK_DEV_INITRD
+          scripts/config --enable DEVTMPFS
+          scripts/config --enable DEVTMPFS_MOUNT
+          scripts/config --enable MMC
+          scripts/config --enable MMC_BLOCK
+          scripts/config --enable EXT4_FS
+
+          scripts/config --module CFG80211
+          scripts/config --module MAC80211
+          scripts/config --module WCN36XX
+          scripts/config --module QCOM_WCNSS_CTRL
+
+          scripts/config --enable REMOTEPROC
+          scripts/config --module QCOM_Q6V5_COMMON
+          scripts/config --module QCOM_Q6V5_MSS
+          scripts/config --module QCOM_SYSMON
+          scripts/config --enable QCOM_SMEM
+          scripts/config --enable QCOM_SMD_RPM
+
+          scripts/config --module USB_NET_QMI_WWAN
+          scripts/config --module USB_WDM
+          scripts/config --module USB_USBNET
+          scripts/config --module USB_SERIAL
+          scripts/config --module USB_SERIAL_OPTION
+
+          scripts/config --set-str LOCALVERSION "-ufi001c-test"
+
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+
+          grep -q '^CONFIG_WCN36XX=m' .config
+          grep -q '^CONFIG_MAC80211=m' .config
+          grep -q '^CONFIG_CFG80211=m' .config
+
+      - name: Build kernel and device tree
+        working-directory: linux
+        run: |
+          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image dtbs modules
+
+          test -s arch/arm64/boot/Image
+          test -s arch/arm64/boot/dts/qcom/msm8916-thwc-ufi001c.dtb
+
+          mkdir -p ../output/modules
+
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- INSTALL_MOD_PATH="$GITHUB_WORKSPACE/output/modules" modules_install
+
+          cp arch/arm64/boot/Image ../output/
+          cp arch/arm64/boot/dts/qcom/msm8916-thwc-ufi001c.dtb ../output/
+          cp .config ../output/kernel.config
+          cp System.map ../output/
+          cp ../kernel-commit.txt ../output/
+
+          tar -czf ../output/ufi001c-modules.tar.gz -C ../output/modules .
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ufi001c-linux-6.12-test
+          path: output/
+          if-no-files-found: error
+          retention-days: 14
+          
